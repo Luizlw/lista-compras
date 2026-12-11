@@ -75,6 +75,15 @@ function status(item) {
   const remaining = Math.max(0,item.planQty-bought(item));
   return remaining > 0 ? 'Parcial · faltam '+qtyText(remaining)+' '+item.unit : 'Quantidade registrada';
 }
+const expandedItems = new Set();
+function visibleAccordionState() {
+  for (const article of $('list').querySelectorAll('article[data-id]')) {
+    const open = expandedItems.has(article.dataset.id);
+    article.classList.toggle('expanded',open);
+    article.querySelector('.product-toggle').setAttribute('aria-expanded',String(open));
+    article.querySelector('.product-body').inert = !open;
+  }
+}
 function card(item, index) {
   const budget = item.extra ? 'Fora da lista original' : 'Previsto: '+qtyText(item.planQty)+' '+item.unit+
     ' × '+money(item.planPrice)+' = '+money(item.planTotal)+(item.optional?' · opcional':'')+(item.estimate?' · teto estimado':'');
@@ -85,16 +94,26 @@ function card(item, index) {
     '<div><label>Total calculado</label><div class="amount">'+money(lineTotals(line).total)+'</div></div></div>'+
     '<details'+(num(line.discount)>0?' open':'')+'><summary>Desconto</summary><input aria-label="Desconto total" inputmode="decimal" data-key="discount" value="'+esc(line.discount)+'" placeholder="0,00">'+
     (item.lines.length>1?'<button type="button" class="link" data-action="remove-line">Remover compra '+(n+1)+'</button>':'')+'</details></div>').join('');
-  return '<article class="card '+(item.done?'done':bought(item)>0?'partial':'')+'" data-id="'+esc(item.id)+'"><div class="top">'+
+  const open = expandedItems.has(item.id);
+  const bodyId = 'product-body-' + item.id;
+  const compactStatus = item.removed ? 'Retirado' : item.done ? 'Comprado' : bought(item)>0 ? 'Parcial' : 'Pendente';
+  return '<article class="card product-card '+(item.done?'done':bought(item)>0?'partial':'')+(open?' expanded':'')+'" data-id="'+esc(item.id)+'"><div class="top">'+
     '<input type="checkbox" aria-label="Concluir '+esc(item.name)+'" data-key="done" '+(item.done?'checked ':'')+(item.removed?'disabled':'')+'>'+
-    '<div class="name"><b>'+(index+1)+'. '+esc(item.name)+'</b><br><small>'+esc([item.brand,item.pack].filter(Boolean).join(' · '))+
-    '</small><br><small>'+esc(budget)+'</small></div>'+(item.extra?'<span class="tag">Extra</span>':'')+'</div>'+
+    '<button type="button" class="product-toggle" data-action="toggle" aria-expanded="'+open+'" aria-controls="'+esc(bodyId)+'">'+
+    '<span class="name"><b>'+esc(item.name)+'</b><small class="compact-meta">'+
+    (item.extra ? 'Extra · ' : esc(qtyText(item.planQty)+' '+item.unit)+' · Prev. '+money(item.planTotal)+' · ')+
+    '<span class="compact-status">'+compactStatus+'</span></small></span>'+
+    '<span class="compact-real"><small>Real</small><strong class="itemTotal">'+money(real(item))+'</strong></span><span aria-hidden="true" class="chevron"></span></button></div>'+
+    '<div class="product-body" id="'+esc(bodyId)+'"'+(open?'':' inert')+'><div class="product-body-inner">'+
+    '<p class="muted"><small>Item '+(index+1)+' · '+esc(item.category)+' · '+esc(budget)+
+    ([item.brand,item.pack].some(Boolean)?' · '+esc([item.brand,item.pack].filter(Boolean).join(' · ')):'')+'</small></p>'+
     (item.note?'<p class="muted"><small>'+esc(item.note)+'</small></p>':'')+
     (!item.removed ? fields+'<label class="notes">Observação da compra<input data-key="observation" value="'+esc(item.observation)+'"></label>' : '')+
-    '<div class="bottom"><small class="status">'+esc(status(item))+'</small><strong class="itemTotal">'+money(real(item))+'</strong></div>'+
+    '<div class="bottom"><small class="status">'+esc(status(item))+'</small></div>'+
     '<div class="toolbar">'+(!item.removed?'<button class="link" data-action="more">Adicionar outra compra</button><button class="link" data-action="edit">Editar produto</button>':'')+
-    '<button class="link" data-action="remove">'+(item.extra?'Excluir extra':item.removed?'Voltar à lista':'Retirar do carrinho')+'</button></div></article>';
+    '<button class="link" data-action="remove">'+(item.extra?'Excluir extra':item.removed?'Voltar à lista':'Retirar do carrinho')+'</button></div></div></div></article>';
 }
+
 function render() {
   const query = $('search').value.trim().toLocaleLowerCase('pt-BR');
   const searchable = item => [item.name,item.category,item.brand,item.pack].join(' ').toLocaleLowerCase('pt-BR').includes(query);
@@ -111,6 +130,11 @@ function render() {
   totals();
 }
 function commit() { save(); render(); }
+$('expandAll').onclick = () => {
+  for (const article of $('list').querySelectorAll('article[data-id]')) expandedItems.add(article.dataset.id);
+  visibleAccordionState();
+};
+$('collapseAll').onclick = () => { expandedItems.clear(); visibleAccordionState(); };
 $('search').oninput = render;
 $('filters').onclick = event => {
   if (event.target.dataset.filter) { filter = event.target.dataset.filter; render(); }
@@ -120,7 +144,17 @@ $('list').oninput = event => {
   const article = input.closest('article');
   if (!article || !field) return;
   const item = items.find(entry=>entry.id===article.dataset.id);
-  if (field==='done') { item.done=input.checked; commit(); return; }
+  if (field==='done') {
+    item.done=input.checked;
+    if (item.done) expandedItems.delete(item.id);
+    save();
+    if (filter==='pending' || filter==='done') { render(); return; }
+    article.classList.toggle('done',item.done);
+    article.classList.toggle('partial',!item.done && bought(item)>0);
+    article.querySelector('.compact-status').textContent=item.done?'Comprado':bought(item)>0?'Parcial':'Pendente';
+    article.querySelector('.status').textContent=status(item);
+    visibleAccordionState(); totals(); return;
+  }
   if (field==='observation') { item.observation=input.value; save(); return; }
   const block = input.closest('[data-line]');
   const line = item.lines[Number(block.dataset.line)];
@@ -129,6 +163,7 @@ $('list').oninput = event => {
   block.querySelector('.amount').textContent=money(lineTotals(line).total);
   article.querySelector('.itemTotal').textContent=money(real(item));
   article.querySelector('.status').textContent=status(item);
+  article.querySelector('.compact-status').textContent=item.done?'Comprado':bought(item)>0?'Parcial':'Pendente';
   article.classList.toggle('partial',!item.done && bought(item)>0);
   totals(); save();
 };
@@ -167,9 +202,26 @@ $('editForm').onsubmit = event => {
 $('add').onclick = $('addTop').onclick = () => editor();
 $('cancel').onclick = () => $('editor').close();
 $('list').onclick = event => {
-  const action=event.target.dataset.action;
+  const action=event.target.closest('[data-action]')?.dataset.action;
   if (!action) return;
   const item=items.find(entry=>entry.id===event.target.closest('article').dataset.id);
+  if (action==='toggle') {
+    const trigger = event.target.closest('[data-action]');
+    const top = trigger.getBoundingClientRect().top;
+    const wasOpen = expandedItems.has(item.id);
+    const anchor = wasOpen ? null : [...$('list').querySelectorAll('.product-card.expanded')]
+      .some(card => card.getBoundingClientRect().top < top) ? trigger : null;
+    if (wasOpen) expandedItems.delete(item.id);
+    else { expandedItems.clear(); expandedItems.add(item.id); }
+    visibleAccordionState();
+    if (anchor) {
+      $('list').classList.add('stabilize');
+      const delta = anchor.getBoundingClientRect().top - top;
+      if (delta) window.scrollBy(0,delta);
+      requestAnimationFrame(()=>$('list').classList.remove('stabilize'));
+    }
+    return;
+  }
   if (action==='edit') { editor(item); return; }
   if (action==='more') { item.lines.push(emptyLine()); item.done=false; }
   if (action==='remove-line') {
