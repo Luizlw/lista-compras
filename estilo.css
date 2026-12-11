@@ -22,3 +22,5 @@ body{font-size:16px}label,summary{font-size:14px}.toolbar input[type=search]{fle
 .product-body-inner{min-height:0;overflow:hidden}
 .stabilize .product-body,.stabilize .chevron{transition:none}
 @media(prefers-reduced-motion:reduce){.product-body,.chevron{transition:none!important}}
+
+#syncPanel[hidden]{display:none} #syncPanel{align-items:center} #syncStatus{flex:1}

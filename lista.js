@@ -44,9 +44,10 @@ try {
   $('demo').textContent = 'Não foi possível ler o progresso. Restaure um backup para substituir os dados.';
 }
 const backup = () => ({listId:plan.id, week:plan.week, version:1, items});
+let trackSharedChanges = () => {};
 function save() {
   if (storageUnreadable) return;
-  try { localStorage.setItem(key, JSON.stringify(backup())); }
+  try { localStorage.setItem(key, JSON.stringify(backup())); trackSharedChanges(); }
   catch { $('demo').textContent = 'Salvamento indisponível. Baixe um backup antes de sair.'; }
 }
 function stats() {
@@ -284,3 +285,120 @@ $('week').textContent='— '+plan.week;
 if (!storageUnreadable) setSubtitle();
 render();
 
+
+if (window.shoppingFirebaseConfig) enableSharedShopping(window.shoppingFirebaseConfig);
+
+function enableSharedShopping(config) {
+  const panel = $('syncPanel'), status = $('syncStatus');
+  panel.hidden = false;
+  const queueKey = key + ':pending:' + config.projectId;
+  const migrationKey = key + ':migrated:' + config.projectId;
+  let queue, backend, user, unsubscribe, ready = false, timer, writing = false, deferred;
+  try { queue = new Map(JSON.parse(localStorage.getItem(queueKey) || '[]')); }
+  catch { status.textContent = 'Fila indisponível. A lista continua local.'; return; }
+  const original = new Map(fresh().map(item => [item.id, JSON.stringify(item)]));
+  const snapshot = () => new Map(items.map(item => [item.id, JSON.stringify(item)]));
+  let previous = snapshot();
+  const tell = value => { status.textContent = value; };
+  const persist = () => localStorage.setItem(queueKey, JSON.stringify([...queue]));
+  function schedule(delay = 800) {
+    clearTimeout(timer);
+    if (ready && navigator.onLine && queue.size) timer = setTimeout(flush, delay);
+  }
+  async function flush() {
+    if (writing || !ready || !navigator.onLine) return;
+    writing = true;
+    const account = user;
+    let delay = 800;
+    try {
+      for (const [id, value] of queue.entries()) {
+        if (account !== user || !ready) break;
+        await backend.write(id, value === null ? null : JSON.parse(value));
+        if (queue.has(id) && queue.get(id) === value) { queue.delete(id); persist(); }
+        else break;
+      }
+      if (account === user && ready) tell(queue.size ? 'Sincronizando…' : 'Sincronização ativa.');
+    } catch {
+      delay = 30000;
+      tell('Sincronização temporariamente indisponível. Alterações salvas neste aparelho.');
+    } finally { writing = false; schedule(delay); }
+  }
+  trackSharedChanges = () => {
+    const current = snapshot();
+    for (const id of new Set([...previous.keys(), ...current.keys()])) {
+      if (previous.get(id) !== current.get(id)) queue.set(id, current.get(id) ?? null);
+    }
+    persist();
+    previous = current;
+    if (user && queue.size) tell(navigator.onLine ? 'Alterações salvas. Aguardando sincronização.' : 'Sem conexão. Alterações salvas neste aparelho.');
+    schedule();
+  };
+  function applyRemote(remote) {
+    const active = document.activeElement;
+    if (($('list').contains(active) && active.matches('input:not([type=checkbox])')) || $('editor').open) {
+      deferred = remote; return;
+    }
+    deferred = undefined;
+    const merged = new Map(items.map(item => [item.id, item]));
+    for (const [id, value] of remote) {
+      if (queue.has(id)) continue;
+      if (value === null) { if (!original.has(id)) merged.delete(id); }
+      else if (value.id === id) merged.set(id, value);
+    }
+    const next = restore({listId:plan.id, version:1, items:[...merged.values()]});
+    if (JSON.stringify(next) === JSON.stringify(items)) return;
+    localStorage.setItem(key, JSON.stringify({...backup(), items:next}));
+    items = next;
+    previous = snapshot();
+    render();
+  }
+  function listen() {
+    unsubscribe?.();
+    ready = false;
+    if (!user) return;
+    unsubscribe = backend.listen(remote => {
+      if (storageUnreadable) { tell('Restaure um backup local antes de sincronizar.'); return; }
+      try {
+        if (!localStorage.getItem(migrationKey)) {
+          localStorage.setItem(migrationKey+':backup', JSON.stringify(backup()));
+          for (const [id, value] of snapshot()) {
+            if (value !== original.get(id) && !remote.has(id) && !queue.has(id)) queue.set(id,value);
+          }
+          persist();
+          localStorage.setItem(migrationKey,'1');
+        }
+        ready = true;
+        applyRemote(remote);
+        tell(queue.size ? 'Sincronizando…' : 'Sincronização ativa.');
+        schedule();
+      } catch { tell('A atualização compartilhada falhou. Sua cópia local foi mantida.'); }
+    }, error => {
+      ready = false;
+      tell(error.code === 'permission-denied' ? 'Esta conta não tem acesso à lista.' : 'Sincronização indisponível. A lista continua local.');
+    });
+  }
+  const resume = () => setTimeout(() => {
+    if (!deferred || !user) return;
+    try { applyRemote(deferred); } catch { tell('A cópia local foi mantida.'); }
+  },0);
+  $('list').addEventListener('focusout',resume);
+  $('editor').addEventListener('close',resume);
+  window.addEventListener('offline',() => { if (user) tell('Sem conexão. Alterações salvas neste aparelho.'); });
+  window.addEventListener('online',() => { if (user && !ready) listen(); else schedule(); });
+  import('./firebase-sync.js').then(module => module.connectFirebase(config,plan.id)).then(connection => {
+    backend = connection;
+    backend.observeUser(account => {
+      user = account;
+      deferred = undefined;
+      $('syncEnter').hidden = Boolean(account);
+      $('syncLeave').hidden = !account;
+      tell(account ? 'Verificando acesso…' : 'Cópia local. Entre para sincronizar.');
+      listen();
+    });
+    $('syncEnter').onclick = () => backend.signIn().catch(() => tell('Não foi possível entrar. A lista continua local.'));
+    $('syncLeave').onclick = () => {
+      if (queue.size && !confirm('Sair e manter neste aparelho as alterações pendentes?')) return;
+      backend.signOut().catch(() => tell('Não foi possível sair.'));
+    };
+  }).catch(() => tell('Sincronização indisponível. A lista continua local.'));
+}
