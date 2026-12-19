@@ -11,7 +11,7 @@ export async function connectFirebase(config, listId) {
     observeUser: callback => auth.onAuthStateChanged(authentication, callback),
     signIn: () => auth.signInWithPopup(authentication,new auth.GoogleAuthProvider()),
     signOut: () => auth.signOut(authentication),
-    listen: (callback,onError) => store.onSnapshot(collection,{includeMetadataChanges:true},snapshot => {
+    listen: (callback,onError,weekId=listId) => store.onSnapshot(weekId===listId?collection:store.collection(db,"lists",weekId,"items"),{includeMetadataChanges:true},snapshot => {
       if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
         callback(new Map(snapshot.docs.map(doc=>[doc.id,doc.data().value])));
       }
